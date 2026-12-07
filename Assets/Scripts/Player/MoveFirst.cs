@@ -95,6 +95,11 @@ public class MoveFirst : MonoBehaviour, IWaterResponder
     private Rigidbody2D rb;
     public bool isGrounded;
 
+    // 是否处于"想跳也跳不了"的锁定状态(逆风顶风).
+    // 跳跃判定和表情(p1j)共用这一个值, 保证"无法跳跃"与"变表情"完全等价:
+    // 能跳 → 不关表情; 不能跳 → 立刻换成跳跃用的那张表情(和空中同一个动画状态).
+    private bool jumpBlocked;
+
     // 状态
     private bool canDash = true;
     private float dashCooldownTimer;
@@ -141,6 +146,8 @@ public class MoveFirst : MonoBehaviour, IWaterResponder
         moveSpeed = feelSettings != null ? feelSettings.moveSpeed : DefaultMoveSpeed;
         // 自动挂上"跟随移动地面"组件: 站在移动平台上会被平台带走(手动挂过则跳过)
         GroundCarry.EnsureOn(gameObject);
+        // 自动挂上"玩家光圈"组件: 黑暗关卡按 PlayerFeelSettings 统一驱动角色下的 Light2D
+        PlayerHalo.EnsureOn(gameObject);
     }
 
     void Update()
@@ -229,6 +236,9 @@ public class MoveFirst : MonoBehaviour, IWaterResponder
     #region 移动
     void MoveInput()
     {
+        // 每帧先清锁定标记: 冲刺期间不跑后面的逻辑, 外观上也应该是"能跳"的样子
+        jumpBlocked = false;
+
         if (isDashing) return;
 
         // 用 GetAxisRaw 获得瞬间的 -1/0/1，避免 Horizontal 轴的平滑导致无加速度时仍有渐变
@@ -242,6 +252,14 @@ public class MoveFirst : MonoBehaviour, IWaterResponder
         externalWindVx = 0f;
         float windVy = externalWindVy;
         externalWindVy = 0f;
+
+        // 逆风判定: 有风 且 有水平输入 且 输入方向与风向相反(顶着风走).
+        // 逆风时角色原地顶住(水平速度清零)且禁止跳跃, 无法逆风前进;
+        // 不输入(单纯被风吹) / 顺风移动则完全照旧: 风力照常叠加, 顺风还会被加速.
+        // 逆风 = 想跳也跳不了: 跳跃判定和表情都只读 jumpBlocked 这一个值, 保证两者完全等价
+        jumpBlocked = Mathf.Abs(windVx) > 0.01f
+                      && Mathf.Abs(moveInput) > 0.1f
+                      && Mathf.Sign(moveInput) != Mathf.Sign(windVx);
 
         if (useAcceleration)
         {
@@ -262,7 +280,13 @@ public class MoveFirst : MonoBehaviour, IWaterResponder
             currentHorizontalSpeed = 0f;
         }
 
-        float horizontalVelocity = currentHorizontalSpeed + windVx;
+        // 逆风: 连风力一起抵消, 角色原地静止(松开方向键后才重新被风吹动)
+        if (jumpBlocked)
+        {
+            currentHorizontalSpeed = 0f;
+        }
+
+        float horizontalVelocity = jumpBlocked ? 0f : currentHorizontalSpeed + windVx;
         rb.velocity = new Vector2(horizontalVelocity, rb.velocity.y + windVy);
 
         // 跳跃：空格 或 W
@@ -281,9 +305,9 @@ public class MoveFirst : MonoBehaviour, IWaterResponder
         if (jumpBufferTimer > 0f) jumpBufferTimer -= Time.deltaTime;
         if (jumpLockTimer > 0f) jumpLockTimer -= Time.deltaTime;
 
-        // 执行跳跃：缓冲有效 或 长按, 且在地面 + 没冷却 + 没在爬梯 + 不在下穿中
+        // 执行跳跃：缓冲有效 或 长按, 且在地面 + 没冷却 + 没在爬梯 + 不在下穿中 + 不在逆风顶风状态
         bool jumped = (jumpBufferTimer > 0f || jumpHeld) && isGrounded && !isClimbing &&
-                      dropThroughTimer <= 0f && jumpLockTimer <= 0f;
+                      dropThroughTimer <= 0f && jumpLockTimer <= 0f && !jumpBlocked;
         if (jumped)
         {
             rb.velocity = new Vector2(rb.velocity.x, jumpForce);
@@ -295,8 +319,8 @@ public class MoveFirst : MonoBehaviour, IWaterResponder
         }
         else if (jumpPressedNow && isGrounded)
         {
-            // [Telemetry] 站在地上按了空格却没跳成（冷却/爬梯/下穿中）→ 手感问题定位
-            Telemetry.OnJumpFail("player1", transform.position, "grounded_blocked");
+            // [Telemetry] 站在地上按了空格却没跳成（冷却/爬梯/下穿中/逆风）→ 手感问题定位
+            Telemetry.OnJumpFail("player1", transform.position, jumpBlocked ? "against_wind" : "grounded_blocked");
         }
 
         // 水里游泳: 在水里时按 空格/W = 向上游
@@ -432,7 +456,8 @@ public class MoveFirst : MonoBehaviour, IWaterResponder
     #region 动画
     void Animation()
     {
-        jumpAnimator.SetBool("p1j", !isGrounded);
+        // 空中 或 被锁住跳不了 都用跳跃表情: 玩家能从脸上看出"这一刻跳不起来"
+        jumpAnimator.SetBool("p1j", !isGrounded || jumpBlocked);
     }
     #endregion
 

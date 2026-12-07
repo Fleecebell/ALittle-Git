@@ -30,3 +30,8 @@ MonoBehaviour:
   growShrinkSpeed: 5
   enableSizeToggle: 0
   enableDash: 0
+  haloIntensity: 1
+  haloColor: {r: 1, g: 1, b: 1, a: 1}
+  haloInnerRadius: 0
+  haloOuterRadius: 3
+  haloFalloff: 0.63

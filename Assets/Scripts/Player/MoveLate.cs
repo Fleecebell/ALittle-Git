@@ -22,6 +22,10 @@ public class MoveLate : MonoBehaviour, IWaterResponder
     private Rigidbody2D rb;
     public bool isGrounded;
 
+    // 是否处于"想跳也跳不了"的锁定状态(重放的输入逆风).
+    // 跳跃判定和表情(p2j)共用这一个值, 保证"无法跳跃"与"变表情"完全等价(与 P1 一致).
+    private bool jumpBlocked;
+
     public GameObject p1, p2;
     private Vector3 p1Pos, p2Pos;
 
@@ -172,6 +176,8 @@ public class MoveLate : MonoBehaviour, IWaterResponder
         p2Pos = p2.transform.position;
         // 自动挂上"跟随移动地面"组件: 站在移动平台上会被平台带走(手动挂过则跳过)
         GroundCarry.EnsureOn(gameObject);
+        // 自动挂上"玩家光圈"组件: 黑暗关卡按 PlayerFeelSettings 统一驱动角色下的 Light2D
+        PlayerHalo.EnsureOn(gameObject);
     }
 
     void Update()
@@ -308,6 +314,10 @@ public class MoveLate : MonoBehaviour, IWaterResponder
         float windVy = externalWindVy;
         externalWindVy = 0f;
 
+        // 本帧是否处于逆风顶风状态(重放方向与风向相反) —— 与 P1 一致: 逆风时原地静止且禁止跳跃.
+        // 用字段而不是局部变量: Animation() 里要靠它切换表情, 保证"跳不了"与"变表情"完全等价.
+        jumpBlocked = false;
+
         while (movementHistory.Count > 0 && Time.time - movementHistory.Peek().time >= delayTime)
         {
             var r = movementHistory.Dequeue();
@@ -354,7 +364,17 @@ public class MoveLate : MonoBehaviour, IWaterResponder
                 currentHorizontalSpeed = 0f;
             }
 
-            float vx = currentHorizontalSpeed + windVx;
+            // 逆风判定(同 MoveFirst): 重放的方向与风向相反 → 原地顶住并禁止跳跃;
+            // 不输入(被风吹) / 顺风移动照旧, 顺风还会被叠加加速.
+            jumpBlocked = Mathf.Abs(windVx) > 0.01f
+                          && Mathf.Abs(r.h) > 0.1f
+                          && Mathf.Sign(r.h) != Mathf.Sign(windVx);
+            if (jumpBlocked)
+            {
+                currentHorizontalSpeed = 0f;
+            }
+
+            float vx = jumpBlocked ? 0f : currentHorizontalSpeed + windVx;
             float vy = rb.velocity.y + windVy;
 
             // 梯子状态
@@ -452,12 +472,12 @@ public class MoveLate : MonoBehaviour, IWaterResponder
         processedMoveThisFrame = false;
 
         // 跳跃缓冲 + 长按连跳: 落地自动起跳 (和主角 MoveFirst 机制一致)
-        // jumpLockTimer 冷却防止还没离地又跳(起飞问题)
+        // jumpLockTimer 冷却防止还没离地又跳(起飞问题); 逆风顶风期间禁止跳跃(同 MoveFirst)
         if (jumpLockTimer > 0f) jumpLockTimer -= Time.deltaTime;
         if (jumpBufferTimer > 0f)
         {
             jumpBufferTimer -= Time.deltaTime;
-            if (isGrounded && !isClimbing && dropThroughTimer <= 0f && jumpLockTimer <= 0f)
+            if (isGrounded && !isClimbing && dropThroughTimer <= 0f && jumpLockTimer <= 0f && !jumpBlocked)
             {
                 rb.velocity = new Vector2(rb.velocity.x, jumpForce);
                 jumpBufferTimer = 0f;   // 跳了就清零缓冲
@@ -489,7 +509,8 @@ public class MoveLate : MonoBehaviour, IWaterResponder
     #region 动画
     void Animation()
     {
-        jumpAnimator.SetBool("p2j", !isGrounded);
+        // 空中 或 被锁住跳不了 都用跳跃表情(与 P1 一致)
+        jumpAnimator.SetBool("p2j", !isGrounded || jumpBlocked);
     }
     #endregion
 
