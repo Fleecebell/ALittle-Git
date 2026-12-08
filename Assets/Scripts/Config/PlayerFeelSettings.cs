@@ -4,11 +4,14 @@ using UnityEngine;
 /// 角色手感统一配置(单点调参)。
 ///
 /// 用法:
-///   1. Project 窗口右键 → Create → Game → Player Feel Settings, 生成一个资产(asset);
-///   2. 把该资产拖到 P1(MoveFirst) 和 P2(MoveLate) 的 feelSettings 字段上;
+///   1. 资产路径固定为 Resources/PlayerFeelSettings.asset (运行时 Resources.Load 读取);
+///   2. 把该资产拖到 P1(MoveFirst) 和 P2(MoveLate) 的 feelSettings 字段上(可选);
 ///   3. 之后只在这个资产里调手感, 运行时以这里的值为准(覆盖组件上的旧字段)。
 ///
 /// 留空 feelSettings 时, 角色退回用组件自身的字段(检查器上那些)。
+///
+/// 玩家光圈: 下面"玩家光圈"分组由 PlayerHalo 读取并驱动角色下的 Light2D;
+///           即使角色没接 feelSettings, PlayerHalo 也会自动从 Resources 读本资产。
 /// </summary>
 [CreateAssetMenu(fileName = "PlayerFeelSettings", menuName = "Game/Player Feel Settings")]
 public class PlayerFeelSettings : ScriptableObject
@@ -73,6 +76,22 @@ public class PlayerFeelSettings : ScriptableObject
 
     [Tooltip("勾选后按 Shift 可以冲刺; 取消勾选则完全不能冲刺(P1/P2 共用)")]
     public bool enableDash = true;
+
+    [Header("=== 玩家光圈 (黑暗关卡) ===")]
+    [Tooltip("光圈亮度。1 = 正常亮度, 越大越亮")]
+    public float haloIntensity = 1f;
+
+    [Tooltip("光圈颜色")]
+    public Color haloColor = Color.white;
+
+    [Tooltip("内半径: 这个范围内全亮、不衰减")]
+    public float haloInnerRadius = 0f;
+
+    [Tooltip("外半径: 光圈总大小(世界单位)。想让光圈变大主要调这个")]
+    public float haloOuterRadius = 2.1f;
+
+    [Tooltip("边缘衰减强度(0~1): 越小边缘越柔和")]
+    [Range(0f, 1f)] public float haloFalloff = 0.63f;
 
     /// <summary>根据 jumpHeight 和 gravityScale 反推出起跳初速度(m/s)</summary>
     public float ComputeJumpForce()

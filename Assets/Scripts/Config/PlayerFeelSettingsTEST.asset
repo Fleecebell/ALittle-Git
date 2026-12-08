@@ -10,7 +10,7 @@ MonoBehaviour:
   m_Enabled: 1
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: f6c0eec3f0e473f4c87e4fcb86434dcf, type: 3}
-  m_Name: PlayerFeelSettings
+  m_Name: PlayerFeelSettingsTEST
   m_EditorClassIdentifier: 
   moveSpeed: 8
   useAcceleration: 0

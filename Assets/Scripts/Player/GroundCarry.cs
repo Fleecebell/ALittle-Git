@@ -46,8 +46,14 @@ public class GroundCarry : MonoBehaviour
     [Header("=== 调试 ===")]
     public bool showDebug = false;
 
+    // 先从下往上计算整摞角色的位移，再一起移动，避免探测结果依赖脚本执行顺序。
+    private static readonly List<GroundCarry> riders = new List<GroundCarry>();
+    private static int lastCarryFrame = -1;
+    private Vector3 carryOffset;
+    private Transform carrySource;
     private Rigidbody2D rb;
     private Collider2D myCollider;
+    private readonly List<Collider2D> footHits = new List<Collider2D>();
 
     // 每个地面物体上一帧的位置(用于算本帧位移)
     private readonly Dictionary<Transform, Vector3> lastPositions = new Dictionary<Transform, Vector3>();
@@ -74,9 +80,39 @@ public class GroundCarry : MonoBehaviour
         myCollider = GetComponent<Collider2D>();
     }
 
+    void OnEnable()
+    {
+        riders.Add(this);
+    }
+
+    void OnDisable()
+    {
+        riders.Remove(this);
+        lastPositions.Clear();
+        carryOffset = Vector3.zero;
+    }
+
     // ---- 在所有平台移动的 Update / FixedUpdate 之后结算位移 ----
     void LateUpdate()
     {
+        if (lastCarryFrame == Time.frameCount) return;
+        lastCarryFrame = Time.frameCount;
+        CarryRiders(riders, Time.deltaTime);
+    }
+
+    private static void CarryRiders(List<GroundCarry> group, float deltaTime)
+    {
+        group.Sort((a, b) => a.myCollider.bounds.center.y.CompareTo(b.myCollider.bounds.center.y));
+        foreach (var rider in group)
+            rider.MeasureCarry(deltaTime);
+        foreach (var rider in group)
+            rider.ApplyCarry();
+    }
+
+    private void MeasureCarry(float deltaTime)
+    {
+        carryOffset = Vector3.zero;
+        carrySource = null;
         // 死亡/重生期间角色在缩放 + 传送, 清空记录并跳过, 防止吃到异常位移
         if (DeathRespawnVFX.isDead)
         {
@@ -84,22 +120,38 @@ public class GroundCarry : MonoBehaviour
             return;
         }
 
-        if (myCollider == null) return;
+        if (!myCollider.enabled) return;
 
         // 脚底探测盒: 中心在脚底, 上下各覆盖 feetProbeHeight/2
         Bounds b = myCollider.bounds;
         Vector2 probeCenter = new Vector2(b.center.x, b.min.y);
         Vector2 probeSize = new Vector2(b.size.x * feetProbeWidthRatio, feetProbeHeight);
-        Collider2D[] hits = Physics2D.OverlapBoxAll(probeCenter, probeSize, 0f);
+        var filter = new ContactFilter2D { useTriggers = Physics2D.queriesHitTriggers };
+        filter.SetLayerMask(Physics2D.DefaultRaycastLayers);
+        gameObject.scene.GetPhysicsScene2D().OverlapBox(probeCenter, probeSize, 0f, filter, footHits);
 
         // 找本帧位移最大的地面: 静止地面位移为 0, 只会取到真正在动的平台
         seenThisFrame.Clear();
         Vector3 bestDelta = Vector3.zero;
-        string bestName = null;
+        Transform bestGround = null;
 
-        foreach (Collider2D hit in hits)
+        foreach (Collider2D hit in footHits)
         {
             if (hit == null || hit == myCollider) continue;
+            if (hit.TryGetComponent(out GroundCarry support))
+            {
+                // 只取脚底正在踩住的角色。下层已结算，因此直接继承平台给它的位移。
+                Bounds other = hit.bounds;
+                if (support.isActiveAndEnabled && !hit.isTrigger && other.center.y < b.center.y &&
+                    Mathf.Abs(other.max.y - b.min.y) <= probeSize.y * 0.5f &&
+                    (rb == null || support.rb == null || rb.velocity.y <= Mathf.Max(0f, support.rb.velocity.y) + 0.1f) &&
+                    support.carryOffset.sqrMagnitude > carryOffset.sqrMagnitude)
+                {
+                    carryOffset = support.carryOffset;
+                    carrySource = support.transform;
+                }
+                continue;
+            }
             if (!string.IsNullOrEmpty(groundTag) && !hit.CompareTag(groundTag)) continue;
 
             Transform ground = hit.transform;
@@ -117,7 +169,7 @@ public class GroundCarry : MonoBehaviour
             if (delta.sqrMagnitude > bestDelta.sqrMagnitude)
             {
                 bestDelta = delta;
-                bestName = ground.name;
+                bestGround = ground;
             }
         }
 
@@ -136,24 +188,31 @@ public class GroundCarry : MonoBehaviour
             foreach (Transform key in staleKeys) lastPositions.Remove(key);
         }
 
-        if (bestDelta.sqrMagnitude < minDelta * minDelta) return;    // 平台没动
+        // 自己同时踩到平台和角色时，只选一个位移；平台复位的瞬移不参与。
+        float maxDelta = Mathf.Max(0.001f, maxCarrySpeed * deltaTime);
+        if (bestDelta.sqrMagnitude >= minDelta * minDelta &&
+            bestDelta.sqrMagnitude <= maxDelta * maxDelta &&
+            bestDelta.sqrMagnitude > carryOffset.sqrMagnitude)
+        {
+            carryOffset = bestDelta;
+            carrySource = bestGround;
+        }
+        carryOffset *= carryFactor;
+    }
 
-        // 速度守卫: 单帧位移超过上限 → 视为平台瞬移, 只更新基准, 不跟随
-        float maxDelta = Mathf.Max(0.001f, maxCarrySpeed * Time.deltaTime);
-        if (bestDelta.magnitude > maxDelta) return;
-
-        Vector3 offset = bestDelta * carryFactor;
-
+    private void ApplyCarry()
+    {
+        if (carryOffset == Vector3.zero) return;
         // 关键: 必须写 Transform(不能只写 rb.position)。
         // 本工程 Physics2D.autoSyncTransforms = false(默认关闭), 而 MoveFirst/MoveLate 每帧都会写
         // transform.localScale(变大/变小), 这会把 Transform 标记成"脏"的 ——
         // 物理步开始时 Unity 会用 Transform 的位置同步覆盖 Rigidbody2D 的位置,
         // 只写 rb.position 的话, 跟随位移在下一步就被旧 Transform 位置冲掉了(表现: 完全没跟随)。
-        transform.position += offset;
+        transform.position += carryOffset;
         if (rb != null && rb.bodyType != RigidbodyType2D.Static)
             rb.position = transform.position;   // 双写, 保证物理体与显示一致
 
         if (showDebug)
-            Debug.Log($"[GroundCarry] {name} 站在 [{bestName}] 上, 本帧跟随位移 {offset}", this);
+            Debug.Log($"[GroundCarry] {name} 站在 [{carrySource.name}] 上, 本帧跟随位移 {carryOffset}", this);
     }
 }
