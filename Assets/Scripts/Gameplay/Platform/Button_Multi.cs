@@ -91,7 +91,13 @@ public class Button_Multi : MonoBehaviour
             // 否则后执行的 Start 会把先注册的平台踢掉(表现就是只有一个平台会动)。
             var trigger = pedals[i].pedal.GetComponent<PedalTrigger>();
             if (trigger == null) trigger = pedals[i].pedal.AddComponent<PedalTrigger>();
-            trigger.Bind(this, i, pedals[i].isOneTime, () => returning);
+            // 闭包要捕获局部副本: 直接捕获循环变量 i 会全部拿到最后一个值
+            int idx = i;
+            bool isOneTime = pedals[i].isOneTime;
+            trigger.Bind(this,
+                pressed => SetPedalPressed(idx, pressed),
+                () => isOneTime,
+                () => returning);
 
             if (!boundTriggers.Contains(trigger))
                 boundTriggers.Add(trigger);
@@ -240,46 +246,48 @@ public class Button_Multi : MonoBehaviour
 // ======================================================================
 // PedalTrigger —— 踏板触发器
 // ----------------------------------------------------------------------
-// 一个踏板可以被多个 Button_Multi（多个平台）同时引用，所以这里维护的是
-// “监听者列表”，而不是单个 controller：
-//   · Button_Multi.Start 里用 Bind 追加监听者（同一控制器重复 Bind 会覆盖旧记录）
-//   · Button_Multi.OnDestroy 里用 Unbind 移除
+// 一个踏板可以被多个控制器（多个 Button_Multi 平台 / ObjRotation 旋转机关）
+// 同时引用，所以这里维护的是“监听者列表”，而不是单个 controller：
+//   · 控制器 Start 里用 Bind 追加监听者（同一所有者重复 Bind 会覆盖旧记录）
+//   · 控制器 OnDestroy 里用 Unbind 移除
 //   · 触发时把 Enter / Stay / Exit 广播给所有监听者，各自按自己的
-//     index / isOneTime / returning 状态处理
+//     isOneTime / returning 状态处理（是否锁存由控制器在 setPressed 里决定）
 // ======================================================================
 public class PedalTrigger : MonoBehaviour
 {
     private class Listener
     {
-        public Button_Multi controller;
-        public int index;
-        public bool isOneTime;
+        // 监听者所属对象（控制器 MonoBehaviour）。对象被销毁后自动摘除监听者。
+        public UnityEngine.Object owner;
+        // 通知控制器 踩下(true) / 松开(false)
+        public Action<bool> setPressed;
+        public Func<bool> isOneTime;
         public Func<bool> isReturning;
     }
 
     private readonly List<Listener> listeners = new List<Listener>();
 
-    // 绑定一个控制器（同一控制器重复绑定会覆盖旧记录）
-    public void Bind(Button_Multi ctrl, int idx, bool oneTime, Func<bool> returningCheck)
+    // 绑定一个控制器（同一所有者重复绑定会覆盖旧记录）
+    public void Bind(UnityEngine.Object owner, Action<bool> setPressed, Func<bool> isOneTime, Func<bool> isReturning)
     {
-        if (ctrl == null) return;
+        if (owner == null) return;
 
-        Unbind(ctrl);
+        Unbind(owner);
         listeners.Add(new Listener
         {
-            controller = ctrl,
-            index = idx,
-            isOneTime = oneTime,
-            isReturning = returningCheck,
+            owner = owner,
+            setPressed = setPressed,
+            isOneTime = isOneTime,
+            isReturning = isReturning,
         });
     }
 
     // 解绑一个控制器
-    public void Unbind(Button_Multi ctrl)
+    public void Unbind(UnityEngine.Object owner)
     {
         for (int i = listeners.Count - 1; i >= 0; i--)
         {
-            if (listeners[i].controller == ctrl)
+            if (listeners[i].owner == owner)
                 listeners.RemoveAt(i);
         }
     }
@@ -298,7 +306,7 @@ public class PedalTrigger : MonoBehaviour
         for (int i = listeners.Count - 1; i >= 0; i--)
         {
             Listener listener = listeners[i];
-            if (listener.controller == null)
+            if (listener.owner == null)
             {
                 listeners.RemoveAt(i);
                 continue;
@@ -306,8 +314,8 @@ public class PedalTrigger : MonoBehaviour
 
             // 返回原位期间忽略触发，防止把平台又推回去
             if (listener.isReturning != null && listener.isReturning()) continue;
-            if (listener.isOneTime)
-                listener.controller.SetPedalPressed(listener.index, true);
+            if (listener.isOneTime != null && listener.isOneTime())
+                listener.setPressed?.Invoke(true);
         }
     }
 
@@ -319,7 +327,7 @@ public class PedalTrigger : MonoBehaviour
         for (int i = listeners.Count - 1; i >= 0; i--)
         {
             Listener listener = listeners[i];
-            if (listener.controller == null)
+            if (listener.owner == null)
             {
                 listeners.RemoveAt(i);
                 continue;
@@ -327,8 +335,8 @@ public class PedalTrigger : MonoBehaviour
 
             // 返回原位期间忽略触发
             if (listener.isReturning != null && listener.isReturning()) continue;
-            if (!listener.isOneTime)
-                listener.controller.SetPedalPressed(listener.index, true);
+            if (listener.isOneTime == null || !listener.isOneTime())
+                listener.setPressed?.Invoke(true);
         }
     }
 
@@ -339,14 +347,14 @@ public class PedalTrigger : MonoBehaviour
         for (int i = listeners.Count - 1; i >= 0; i--)
         {
             Listener listener = listeners[i];
-            if (listener.controller == null)
+            if (listener.owner == null)
             {
                 listeners.RemoveAt(i);
                 continue;
             }
 
             // 非一次性踏板离开时复位（一次性踏板在 SetPedalPressed 内部会忽略 false）
-            listener.controller.SetPedalPressed(listener.index, false);
+            listener.setPressed?.Invoke(false);
         }
     }
 }

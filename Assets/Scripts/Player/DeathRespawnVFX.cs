@@ -158,6 +158,8 @@ public class DeathRespawnVFX : MonoBehaviour
         Button_once.ResetAllButtons();
         Button_Hold.ResetAllButtons();
         Button_Multi.ResetAllButtons();
+        // 按钮控制的旋转机关: 同样平滑转回初始角度
+        ObjRotation.ResetAllRotations();
 
         // 瞬移后停一帧让物理稳定 (防止刚传送就触发碰撞导致状态错乱)
         yield return null;
