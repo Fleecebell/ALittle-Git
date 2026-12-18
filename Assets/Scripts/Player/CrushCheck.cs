@@ -46,6 +46,10 @@ public class CrushCheck : MonoBehaviour
         // 死亡/重生动画播放期间不检测, 避免刚重生又被夹判定
         if (DeathRespawnVFX.isDead) return;
 
+        // 本帧正被旋转机关(ObjRotation)带着走: 旋转的墙贴着角色推它时, 物理对旋转的同步
+        // 有一帧滞后, 射线会误判成"被两堵墙夹住" -> 这一帧跳过夹缝判定, 由旋转机关把角色推走
+        if (ObjRotation.IsPushing(gameObject)) return;
+
         if (IsCrushed())
         {
             // [Telemetry] 记录死因：被地形夹死（下一帧 CheckReset 会真正触发死亡）
