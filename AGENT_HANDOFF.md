@@ -849,6 +849,39 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$env:USERPROFILE\.codex\ski
 
 > Git：如果要保留"clone 即用"，提交 `Tools/UnityTrueCLI`、`Assets/Editor/UnityTrueCli`、`manifest.json`、`packages-lock.json`；代价是仓库多约 40 MB。不提交则每台机器都要重装，而且 manifest 的 `file:` 引用会指向不存在的目录。二选一，写进 README。
 
+### 14.6 Codely TCP 桥（工程内，2026-11-28 迁入）
+
+原先 `Tools/unity_bridge.py` 只有一个客户端，服务端是外部编辑器扩展，本工程里起不来（`doctor` 连不上）。现在服务端在本工程内：
+
+| 项 | 值 |
+|---|---|
+| 实现 | `Assets/Editor/CodelyBridge/`（4 个文件，只在 Editor 编译） |
+| 端口 | `127.0.0.1:27900-27999`（与 Pipeline 的 7800 互不干扰） |
+| 发现 | 心跳 `Temp/.com-unity-codely.json` 与工程根同名文件，`reason: "ready"` |
+| 启动 | `[InitializeOnLoad]`，编辑器加载/域重载后自动起 |
+| 菜单 | `Tools/关卡工具/Codely 桥/` —— 重启服务 / 查看状态 / 复制客户端命令 / 自检 |
+| 协议 | 服务端先发一行 banner（含 `PROJECT_ROOT=`），之后 8 字节大端长度 + JSON 双向 |
+
+常用：
+
+```bash
+python Tools/unity_bridge.py doctor
+python Tools/unity_bridge.py scene_info
+python Tools/unity_bridge.py read_console 30
+python Tools/unity_bridge.py execute_csharp 'return Application.unityVersion;'
+python Tools/exec_cs.py Tools/cs/foo.cs          # 从 .cs 文件执行，免转义
+```
+
+支持的命令：`ping` / `help` / `manage_editor`（play、pause、stop、step、execute_menu、refresh、save_all、recompile）/ `manage_asset` / `read_console` / `manage_scene`（含 get_hierarchy）/ `manage_gameobject`（find、get、select、set_transform、set_active、rename、create、delete、add_component）/ `execute_csharp_script` / `exec_runtime_script`。
+
+三个必须知道的点：
+
+1. **C# 执行复用 Pipeline 的 Roslyn**（`RoslynCompilationService` 是 internal，走反射调它的 `Compile`）。好处是不用再往 `Assets/Plugins` 塞十几 MB 的 Microsoft.CodeAnalysis；代价是 **Pipeline 包被删/大改版时这条会先坏**，报错会明说"找不到 Compile(CompilationRequest)"。
+2. **脚本是"方法体"**，可以直接 `return x;`；顶部的 `using` 会被提升到命名空间外（比 `eval` 宽松）。报错行号用 `#line` 映射回用户脚本，所以给的行号就是你自己那份脚本的行号。
+3. **`read_console` 读的是桥自己的环形缓冲**（容量 2000），不是 Unity 真 Console；**域重载会清空**。所以"编译失败"的日志它在（编译失败不重载），"编译成功"的日志会被清掉。要看历史请用 `grep` 打 `Editor.log`。
+
+> 线程模型：监听和读写在后台线程，所有命令 marshal 回主线程执行。主线程被模态弹窗或编译卡住时，命令会在 180 秒后返回 `Timeout`，不会把客户端挂死。
+
 ---
 
 ## 附录 A：脚本速查表
